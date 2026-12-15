@@ -27,9 +27,10 @@ param(
     [string]$Model = "qwen3:14b",
 
     # wordlist for content discovery (hidden paths like wp-admin, .git, .env).
-    # Defaults to the small curated list bundled with this script. Point this at a
-    # bigger list (e.g. SecLists raft-*-directories.txt) for deeper coverage.
-    [string]$Wordlist = (Join-Path $PSScriptRoot "wordlists\common-paths.txt"),
+    # Resolution order: -Wordlist > $env:RECON_WORDLIST > the bundled starter list.
+    # Set RECON_WORDLIST to a SecLists file (e.g. raft-medium-directories.txt) for
+    # much deeper coverage. See the README for a one-line SecLists install.
+    [string]$Wordlist = $(if ($env:RECON_WORDLIST) { $env:RECON_WORDLIST } else { Join-Path $PSScriptRoot "wordlists\common-paths.txt" }),
 
     # ffuf concurrency. Lower it to be gentler on the target.
     [int]$Threads = 40,

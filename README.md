@@ -39,6 +39,29 @@ All tools are resolved from `PATH`. For the SQLi stage, either put a `sqlmap`
 launcher on `PATH`, pass `-SqlmapPath <path to sqlmap.py>`, or set the
 `SQLMAP_PATH` environment variable.
 
+### Optional: deeper wordlists (SecLists)
+
+Content discovery ships with a 148-path starter list. For real coverage, install
+[SecLists](https://github.com/danielmiessler/SecLists) and point the tool at one
+of its lists. A sparse checkout avoids the multi-GB full clone:
+
+```bash
+git clone --filter=blob:none --sparse --depth 1 \
+    https://github.com/danielmiessler/SecLists.git SecLists
+cd SecLists && git sparse-checkout set Discovery/Web-Content
+```
+
+Then either pass `-Wordlist <path>` per run, or set it as the default:
+
+```powershell
+# PowerShell (persist for future shells)
+[Environment]::SetEnvironmentVariable("RECON_WORDLIST",
+    "C:\path\to\SecLists\Discovery\Web-Content\raft-medium-directories.txt", "User")
+```
+
+The wordlist is resolved in this order: `-Wordlist` > `$env:RECON_WORDLIST` >
+the bundled `wordlists/common-paths.txt`.
+
 ## Usage
 
 ```powershell
