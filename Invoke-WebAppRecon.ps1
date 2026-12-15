@@ -46,7 +46,11 @@ param(
     [switch]$IAmAuthorized
 )
 
-$ErrorActionPreference = "Stop"
+# Native tools (httpx/nuclei/sqlmap/ollama) write progress and warnings to stderr.
+# Under 'Stop', PowerShell 5.1 turns that stderr into a fatal error and aborts.
+# Use 'Continue' so those are non-fatal; explicit checks below catch real failures,
+# and 'throw'/type-cast errors still terminate the script.
+$ErrorActionPreference = "Continue"
 
 function Resolve-Tool($name) {
     $c = Get-Command $name -ErrorAction SilentlyContinue
