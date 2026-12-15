@@ -128,13 +128,24 @@ Step "Discovering hidden paths with ffuf..."
 $contentFile = Join-Path $runDir "content-discovery.txt"
 $contentSummary = "(content discovery skipped)"
 $discovered = @()
+
+# If the configured wordlist is missing, fall back to the bundled starter list
+# rather than skipping the whole stage.
+$bundledWl = Join-Path $PSScriptRoot "wordlists\common-paths.txt"
+if (-not (Test-Path $Wordlist) -and (Test-Path $bundledWl)) {
+    Write-Host "  configured wordlist not found ($Wordlist)" -ForegroundColor DarkYellow
+    Write-Host "  -> falling back to bundled list: $bundledWl" -ForegroundColor DarkYellow
+    $Wordlist = $bundledWl
+}
+
 if (-not $ffuf) {
     Write-Host "  ffuf not found on PATH - skipping content discovery." -ForegroundColor DarkYellow
     $contentSummary = "(skipped: ffuf not installed)"
 } elseif (-not (Test-Path $Wordlist)) {
-    Write-Host "  wordlist not found: $Wordlist - skipping content discovery." -ForegroundColor DarkYellow
-    $contentSummary = "(skipped: wordlist not found)"
+    Write-Host "  no usable wordlist found - skipping content discovery." -ForegroundColor DarkYellow
+    $contentSummary = "(skipped: no wordlist available)"
 } else {
+    Write-Host "  wordlist: $Wordlist" -ForegroundColor DarkGray
     $base = $Target.TrimEnd('/')
     $ffufJson = Join-Path $runDir "content-discovery.json"
     # -ac auto-calibrates to filter soft-404s/wildcards; -mc keeps interesting codes
