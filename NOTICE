@@ -1,0 +1,13 @@
+Local AI Web-App Recon
+Copyright 2026 Rod Morabito
+
+Original repository: https://github.com/Minesotan/local-ai-webapp-recon
+
+This product was created by Rod Morabito. Anyone may use, modify and
+redistribute it under the Apache License, Version 2.0, provided that any
+copy, adaptation or derivative work credits Rod Morabito as the original
+author and links to the original repository above. Under Section 4(d) of
+the License, this NOTICE file must be kept with any redistribution.
+
+Third-party tools invoked by these scripts (httpx, nuclei, ffuf, sqlmap,
+OWASP ZAP, Ollama and the models it runs) keep their own licenses.

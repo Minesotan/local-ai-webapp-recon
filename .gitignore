@@ -1,0 +1,8 @@
+# Scan output
+recon-runs/
+*.log
+
+# Local tool clones / binaries
+sqlmap/
+gobin/
+nuclei-templates/
