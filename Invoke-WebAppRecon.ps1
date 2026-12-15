@@ -1,6 +1,7 @@
 <#
 .SYNOPSIS
-    End-to-end web-app recon: probe -> nuclei scan -> local-AI triage -> report.
+    End-to-end web-app recon: probe -> content discovery -> nuclei scan ->
+    optional SQLi -> local-AI triage -> report.
     For AUTHORIZED testing of systems you own or have written permission to test.
 
 .EXAMPLE
@@ -24,6 +25,14 @@ param(
 
     # model used for triage (qwen3:14b = better reasoning; whiterabbitneo = security-tuned)
     [string]$Model = "qwen3:14b",
+
+    # wordlist for content discovery (hidden paths like wp-admin, .git, .env).
+    # Defaults to the small curated list bundled with this script. Point this at a
+    # bigger list (e.g. SecLists raft-*-directories.txt) for deeper coverage.
+    [string]$Wordlist = (Join-Path $PSScriptRoot "wordlists\common-paths.txt"),
+
+    # ffuf concurrency. Lower it to be gentler on the target.
+    [int]$Threads = 40,
 
     # where to write results (defaults to a folder next to this script)
     [string]$OutRoot = (Join-Path $PSScriptRoot "recon-runs"),
@@ -62,6 +71,9 @@ function Resolve-Tool($name) {
 $httpx  = Resolve-Tool "httpx"
 $nuclei = Resolve-Tool "nuclei"
 $ollama = Resolve-Tool "ollama"
+# ffuf is soft-resolved: if it's missing, the content-discovery stage is skipped
+# rather than aborting the whole run.
+$ffuf = (Get-Command "ffuf" -ErrorAction SilentlyContinue).Source
 
 # sqlmap is resolved only if the SQLi stage will run.
 $sqlmapExe = $null       # executable to invoke
@@ -96,8 +108,13 @@ $runDir = Join-Path $OutRoot "$safeHost-$stamp"
 New-Item -ItemType Directory -Force $runDir | Out-Null
 Write-Host "  Output: $runDir`n" -ForegroundColor DarkGray
 
-# ---- Step 1: probe ----
-Write-Host "[1/4] Probing target with httpx..." -ForegroundColor Green
+# ---- Step counter ----
+$totalSteps = 5 + $(if ($SqlmapUrls.Count -gt 0) { 1 } else { 0 })
+$script:stepNo = 0
+function Step($text) { $script:stepNo++; Write-Host "`n[$script:stepNo/$totalSteps] $text" -ForegroundColor Green }
+
+# ---- Probe ----
+Step "Probing target with httpx..."
 $probeFile = Join-Path $runDir "probe.txt"
 & $httpx -u $Target -silent -status-code -title -tech-detect -web-server 2>$null | Tee-Object $probeFile
 if (-not (Get-Content $probeFile -ErrorAction SilentlyContinue)) {
@@ -105,8 +122,46 @@ if (-not (Get-Content $probeFile -ErrorAction SilentlyContinue)) {
     exit 1
 }
 
-# ---- Step 2: nuclei scan ----
-Write-Host "`n[2/4] Scanning with nuclei (severity: $($Severity -join ','))..." -ForegroundColor Green
+# ---- Content discovery (ffuf): find hidden paths like wp-admin, .git, .env ----
+Step "Discovering hidden paths with ffuf..."
+$contentFile = Join-Path $runDir "content-discovery.txt"
+$contentSummary = "(content discovery skipped)"
+$discovered = @()
+if (-not $ffuf) {
+    Write-Host "  ffuf not found on PATH - skipping content discovery." -ForegroundColor DarkYellow
+    $contentSummary = "(skipped: ffuf not installed)"
+} elseif (-not (Test-Path $Wordlist)) {
+    Write-Host "  wordlist not found: $Wordlist - skipping content discovery." -ForegroundColor DarkYellow
+    $contentSummary = "(skipped: wordlist not found)"
+} else {
+    $base = $Target.TrimEnd('/')
+    $ffufJson = Join-Path $runDir "content-discovery.json"
+    # -ac auto-calibrates to filter soft-404s/wildcards; -mc keeps interesting codes
+    # (incl. 401/403, which often reveal a protected admin area exists).
+    & $ffuf -u "$base/FUZZ" -w $Wordlist -ac -t $Threads `
+        -mc 200,204,301,302,307,401,403,405,500 -of json -o $ffufJson -s 2>$null
+    if (Test-Path $ffufJson) {
+        try {
+            $j = Get-Content $ffufJson -Raw | ConvertFrom-Json
+            $discovered = @($j.results | Sort-Object status, url | ForEach-Object {
+                "{0,-4} {1}" -f $_.status, $_.url
+            })
+        } catch {}
+    }
+    if ($discovered.Count -gt 0) {
+        $discovered | Out-File $contentFile -Encoding utf8
+        $contentSummary = $discovered -join "`n"
+        Write-Host "  found $($discovered.Count) path(s). Top hits:" -ForegroundColor DarkGray
+        $discovered | Select-Object -First 8 | ForEach-Object { Write-Host "    $_" -ForegroundColor DarkGray }
+    } else {
+        "(no interesting paths found)" | Out-File $contentFile -Encoding utf8
+        $contentSummary = "(none found)"
+        Write-Host "  no interesting paths found." -ForegroundColor DarkGray
+    }
+}
+
+# ---- nuclei scan ----
+Step "Scanning with nuclei (severity: $($Severity -join ','))..."
 $nucleiFile = Join-Path $runDir "nuclei.txt"
 & $nuclei -u $Target -severity ($Severity -join ",") -o $nucleiFile -stats -no-color 2>$null
 if (-not (Test-Path $nucleiFile)) { "" | Out-File $nucleiFile }
@@ -116,7 +171,7 @@ Write-Host "  nuclei reported $findingCount finding(s)." -ForegroundColor DarkGr
 # ---- Step 3: sqlmap (only against explicitly supplied URLs) ----
 $sqlmapSummary = "(sqlmap stage skipped - no -SqlmapUrls supplied)"
 if ($SqlmapUrls.Count -gt 0) {
-    Write-Host "`n[3/5] SQLi testing with sqlmap (level $SqlmapLevel, risk $SqlmapRisk)..." -ForegroundColor Green
+    Step "SQLi testing with sqlmap (level $SqlmapLevel, risk $SqlmapRisk)..."
     if ($SqlmapRisk -ge 3) {
         Write-Host "  WARNING: risk 3 can run OR-based/time queries that may modify data. Staging only." -ForegroundColor Yellow
     }
@@ -147,9 +202,8 @@ if ($SqlmapUrls.Count -gt 0) {
     $sqlmapSummary = $sqlmapLines -join "`n"
 }
 
-# ---- Step 4: AI triage ----
-$triageStep = if ($SqlmapUrls.Count -gt 0) { "[4/5]" } else { "[3/4]" }
-Write-Host "`n$triageStep Triaging findings with $Model (local)..." -ForegroundColor Green
+# ---- AI triage ----
+Step "Triaging findings with $Model (local)..."
 $triageFile = Join-Path $runDir "ai-triage.md"
 
 $probeTxt   = (Get-Content $probeFile -Raw)
@@ -161,6 +215,9 @@ You are assisting with an AUTHORIZED web application penetration test. Analyze t
 TARGET PROBE:
 $probeTxt
 
+DISCOVERED PATHS (content discovery):
+$contentSummary
+
 NUCLEI FINDINGS:
 $nucleiTxt
 
@@ -169,8 +226,9 @@ $sqlmapSummary
 
 Produce a concise triage in Markdown:
 1. A ranked table of findings: severity, what it is, and whether it is likely a true positive or noise.
-2. For the top 3 findings, how to MANUALLY confirm each one on a staging system.
-3. Any obvious gaps this automated scan would have missed (e.g. access-control / IDOR, business logic) that a human should check by hand.
+2. Flag any discovered paths that are sensitive or should not be publicly reachable (admin panels like wp-admin, exposed .git/.env, backups, debug/status endpoints) and how to confirm each.
+3. For the top 3 findings, how to MANUALLY confirm each one on a staging system.
+4. Any obvious gaps this automated scan would have missed (e.g. access-control / IDOR, business logic) that a human should check by hand.
 Be specific and practical. Do not invent findings that are not in the data.
 "@
 
@@ -179,9 +237,8 @@ $header = "# AI Triage - $Target`n`n_Model: $Model  |  Generated: $(Get-Date)_`n
 $header | Out-File $triageFile -Encoding utf8
 $prompt | & $ollama run $Model --think=false 2>$null | Tee-Object -Append $triageFile
 
-# ---- Step 5: summary report ----
-$reportStep = if ($SqlmapUrls.Count -gt 0) { "[5/5]" } else { "[4/4]" }
-Write-Host "`n$reportStep Writing summary report..." -ForegroundColor Green
+# ---- Summary report ----
+Step "Writing summary report..."
 $report = Join-Path $runDir "REPORT.md"
 @"
 # Web-App Recon Report
@@ -189,14 +246,19 @@ $report = Join-Path $runDir "REPORT.md"
 - **Target:** $Target
 - **Date:** $(Get-Date)
 - **Severities scanned:** $($Severity -join ", ")
+- **Hidden paths found:** $($discovered.Count)
 - **nuclei findings:** $findingCount
 - **sqlmap:** $(if ($SqlmapUrls.Count -gt 0) { "$($SqlmapUrls.Count) URL(s) tested (level $SqlmapLevel / risk $SqlmapRisk)" } else { "not run" })
+
+## Discovered paths
+$contentSummary
 
 ## sqlmap summary
 $sqlmapSummary
 
 ## Files
 - Probe output: ``probe.txt``
+- Content discovery: ``content-discovery.txt`` / ``content-discovery.json``
 - Raw nuclei findings: ``nuclei.txt``
 - sqlmap output: ``sqlmap\`` (per-URL files)
 - AI triage: ``ai-triage.md``
@@ -208,4 +270,4 @@ Automated scans miss access-control / IDOR and business-logic flaws. Use the AI 
 
 Write-Host "`nDone. Open the results:" -ForegroundColor Cyan
 Write-Host "  $runDir" -ForegroundColor White
-Write-Host "  -> REPORT.md, ai-triage.md, nuclei.txt, probe.txt`n" -ForegroundColor DarkGray
+Write-Host "  -> REPORT.md, ai-triage.md, content-discovery.txt, nuclei.txt, probe.txt`n" -ForegroundColor DarkGray

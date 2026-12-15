@@ -12,17 +12,19 @@ report — no data leaves your machine.
 ## Pipeline
 
 ```
-httpx  ->  nuclei  ->  sqlmap (optional)  ->  local LLM triage  ->  report
+httpx  ->  ffuf  ->  nuclei  ->  sqlmap (optional)  ->  local LLM triage  ->  report
 ```
 
 1. **Probe** — `httpx` confirms the target is live and fingerprints it.
-2. **Scan** — `nuclei` runs templates at the chosen severities.
-3. **SQLi (optional)** — `sqlmap` tests *only* URLs you explicitly pass, at low
+2. **Content discovery** — `ffuf` brute-forces a wordlist of common hidden paths
+   (`wp-admin`, `.git`, `.env`, admin panels, backups, debug/status endpoints).
+3. **Scan** — `nuclei` runs templates at the chosen severities.
+4. **SQLi (optional)** — `sqlmap` tests *only* URLs you explicitly pass, at low
    risk by default so it will not modify data.
-4. **Triage** — a local model (via [Ollama](https://ollama.com)) ranks findings
-   as true-positive vs. noise and lists manual-verification steps plus gaps the
-   automated tools miss (IDOR, business logic).
-5. **Report** — results are written to a timestamped folder.
+5. **Triage** — a local model (via [Ollama](https://ollama.com)) ranks findings
+   as true-positive vs. noise, flags sensitive exposed paths, and lists
+   manual-verification steps plus gaps the automated tools miss (IDOR, logic).
+6. **Report** — results are written to a timestamped folder.
 
 ## Requirements
 
@@ -59,6 +61,8 @@ launcher on `PATH`, pass `-SqlmapPath <path to sqlmap.py>`, or set the
 | `-Target` | *(required)* | URL to probe and scan. |
 | `-Severity` | `critical,high,medium` | nuclei severities to include. |
 | `-Model` | `qwen3:14b` | Ollama model used for triage. |
+| `-Wordlist` | bundled `common-paths.txt` | Content-discovery wordlist. Point at a bigger list (e.g. SecLists) for deeper coverage. |
+| `-Threads` | `40` | ffuf concurrency. Lower it to be gentler on the target. |
 | `-SqlmapUrls` | *(none)* | Explicit URLs to SQLi-test. Empty = stage skipped. |
 | `-SqlmapLevel` | `1` | sqlmap depth (1–5). |
 | `-SqlmapRisk` | `1` | sqlmap risk (1–3). Risk 1 never runs data-modifying queries. |
